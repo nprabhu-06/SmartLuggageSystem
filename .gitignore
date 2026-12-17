@@ -1,0 +1,24 @@
+# Python environments & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Secrets & local runtime files
+.env
+*.env.local
+SmartLuggageSystem/.env
+SmartLuggageSystem/storage/
+SmartLuggageSystem/artifacts/audio/*.mp3
+SmartLuggageSystem/artifacts/audio/*.wav
+
+# Node / Frontend build artifacts
+SmartLuggageSystem/frontend/node_modules/
+SmartLuggageSystem/frontend/dist/
+*.tsbuildinfo
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/

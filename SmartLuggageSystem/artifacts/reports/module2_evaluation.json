@@ -1,0 +1,191 @@
+{
+  "dataset_summary": {
+    "total_bags": 7,
+    "total_embeddings": 88,
+    "embedding_dim": 2048
+  },
+  "config": {
+    "unknown_threshold": 0.45,
+    "uncertainty_margin": 0.03,
+    "aggregation": "max",
+    "weights": {
+      "visual": 0.8,
+      "tactile": 0.2
+    }
+  },
+  "modality_discrimination": {
+    "visual_only": {
+      "intra_mean": 0.5360853697860128,
+      "inter_mean": 0.43495957137034225,
+      "discrimination_gap": 0.1011257984156706
+    },
+    "tactile_only": {
+      "intra_mean": 1.0,
+      "inter_mean": 0.44050339712828385,
+      "discrimination_gap": 0.5594966028717161
+    },
+    "multimodal": {
+      "intra_mean": 0.6288682958288104,
+      "inter_mean": 0.43606833652193056,
+      "discrimination_gap": 0.19279995930687988
+    }
+  },
+  "heldout_last_image_split": {
+    "total_queries": 7,
+    "visual_only_correct": 5,
+    "multimodal_correct": 6,
+    "visual_only_predictions": [
+      {
+        "true_id": "suitcase_001",
+        "img_name": "img_16.jpeg",
+        "predicted_id": "suitcase_001",
+        "status": "IDENTIFIED",
+        "best_candidate_id": "suitcase_001",
+        "visual_similarity": 0.7974038636710271,
+        "tactile_similarity": null,
+        "final_similarity": 0.7974038636710271
+      },
+      {
+        "true_id": "suitcase_002",
+        "img_name": "img_05.jpeg",
+        "predicted_id": "suitcase_002",
+        "status": "IDENTIFIED",
+        "best_candidate_id": "suitcase_002",
+        "visual_similarity": 0.8979278799689534,
+        "tactile_similarity": null,
+        "final_similarity": 0.8979278799689534
+      },
+      {
+        "true_id": "suitcase_003",
+        "img_name": "img_13.jpeg",
+        "predicted_id": "suitcase_003",
+        "status": "IDENTIFIED",
+        "best_candidate_id": "suitcase_003",
+        "visual_similarity": 0.8272974894289004,
+        "tactile_similarity": null,
+        "final_similarity": 0.8272974894289004
+      },
+      {
+        "true_id": "suitcase_004",
+        "img_name": "img_10.jpeg",
+        "predicted_id": "suitcase_004",
+        "status": "IDENTIFIED",
+        "best_candidate_id": "suitcase_004",
+        "visual_similarity": 0.6738498012111989,
+        "tactile_similarity": null,
+        "final_similarity": 0.6738498012111989
+      },
+      {
+        "true_id": "suitcase_005",
+        "img_name": "img_04.jpeg",
+        "predicted_id": "suitcase_005",
+        "status": "IDENTIFIED",
+        "best_candidate_id": "suitcase_005",
+        "visual_similarity": 0.7623080096982651,
+        "tactile_similarity": null,
+        "final_similarity": 0.7623080096982651
+      },
+      {
+        "true_id": "suitcase_006",
+        "img_name": "img_06.jpeg",
+        "predicted_id": "suitcase_004",
+        "status": "IDENTIFIED",
+        "best_candidate_id": "suitcase_004",
+        "visual_similarity": 0.7545345257312179,
+        "tactile_similarity": null,
+        "final_similarity": 0.7545345257312179
+      },
+      {
+        "true_id": "suitcase_007",
+        "img_name": "img_02.jpeg",
+        "predicted_id": "suitcase_004",
+        "status": "IDENTIFIED",
+        "best_candidate_id": "suitcase_004",
+        "visual_similarity": 0.6883199659131317,
+        "tactile_similarity": null,
+        "final_similarity": 0.6883199659131317
+      }
+    ],
+    "multimodal_predictions": [
+      {
+        "true_id": "suitcase_001",
+        "img_name": "img_16.jpeg",
+        "predicted_id": "suitcase_001",
+        "status": "IDENTIFIED",
+        "best_candidate_id": "suitcase_001",
+        "visual_similarity": 0.7974038636710271,
+        "tactile_similarity": 1.0000000000000002,
+        "final_similarity": 0.8379230909368218
+      },
+      {
+        "true_id": "suitcase_002",
+        "img_name": "img_05.jpeg",
+        "predicted_id": "suitcase_002",
+        "status": "IDENTIFIED",
+        "best_candidate_id": "suitcase_002",
+        "visual_similarity": 0.8979278799689534,
+        "tactile_similarity": 1.0,
+        "final_similarity": 0.9183423039751628
+      },
+      {
+        "true_id": "suitcase_003",
+        "img_name": "img_13.jpeg",
+        "predicted_id": "suitcase_003",
+        "status": "IDENTIFIED",
+        "best_candidate_id": "suitcase_003",
+        "visual_similarity": 0.8272974894289004,
+        "tactile_similarity": 0.9999999999999998,
+        "final_similarity": 0.8618379915431202
+      },
+      {
+        "true_id": "suitcase_004",
+        "img_name": "img_10.jpeg",
+        "predicted_id": "suitcase_004",
+        "status": "IDENTIFIED",
+        "best_candidate_id": "suitcase_004",
+        "visual_similarity": 0.6738498012111989,
+        "tactile_similarity": 1.0000000000000002,
+        "final_similarity": 0.7390798409689592
+      },
+      {
+        "true_id": "suitcase_005",
+        "img_name": "img_04.jpeg",
+        "predicted_id": "suitcase_005",
+        "status": "IDENTIFIED",
+        "best_candidate_id": "suitcase_005",
+        "visual_similarity": 0.7623080096982651,
+        "tactile_similarity": 0.9999999999999998,
+        "final_similarity": 0.809846407758612
+      },
+      {
+        "true_id": "suitcase_006",
+        "img_name": "img_06.jpeg",
+        "predicted_id": "suitcase_006",
+        "status": "IDENTIFIED",
+        "best_candidate_id": "suitcase_006",
+        "visual_similarity": 0.7089793399251765,
+        "tactile_similarity": 1.0,
+        "final_similarity": 0.7671834719401411
+      },
+      {
+        "true_id": "suitcase_007",
+        "img_name": "img_02.jpeg",
+        "predicted_id": "UNCERTAIN",
+        "status": "UNCERTAIN",
+        "best_candidate_id": "suitcase_004",
+        "visual_similarity": 0.6883199659131317,
+        "tactile_similarity": 0.6666666666666667,
+        "final_similarity": 0.6839893060638387
+      }
+    ]
+  },
+  "leave_one_out_88": {
+    "total_queries": 88,
+    "visual_only_correct": 65,
+    "visual_only_uncertain": 11,
+    "visual_only_accuracy": 0.7386,
+    "multimodal_correct": 85,
+    "multimodal_uncertain": 3,
+    "multimodal_accuracy": 0.9659
+  }
+}

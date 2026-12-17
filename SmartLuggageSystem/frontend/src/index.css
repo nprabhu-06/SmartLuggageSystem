@@ -1,0 +1,28 @@
+@import "tailwindcss";
+
+@layer base {
+  *:focus-visible {
+    outline: 3px solid #0d9488;
+    outline-offset: 2px;
+  }
+}
+
+.high-contrast {
+  background-color: #000000 !important;
+  color: #ffffff !important;
+}
+
+.high-contrast .hc-surface {
+  background-color: #0a0f1c !important;
+  color: #ffffff !important;
+  border-color: #facc15 !important;
+}
+
+.high-contrast .hc-muted {
+  color: #e2e8f0 !important;
+}
+
+.high-contrast a,
+.high-contrast button {
+  border-color: #facc15;
+}

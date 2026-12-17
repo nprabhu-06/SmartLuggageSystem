@@ -1,0 +1,9 @@
+{
+    "unknown_threshold": 0.45,
+    "uncertainty_margin": 0.03,
+    "aggregation": "max",
+    "weights": {
+        "visual": 0.8,
+        "tactile": 0.2
+    }
+}
