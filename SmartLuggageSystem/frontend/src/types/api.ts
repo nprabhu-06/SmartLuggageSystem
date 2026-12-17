@@ -83,6 +83,22 @@ export interface DetectionBox {
   relative_area: number;
   crop_filename?: string | null;
   crop_url?: string | null;
+  predicted_luggage_id?: string | null;
+  identification_status?: 'IDENTIFIED' | 'UNKNOWN' | 'UNCERTAIN' | string;
+  similarity?: number | null;
+  is_registered?: boolean;
+}
+
+export interface GuidanceCue {
+  timestamp_sec: number;
+  frame_index: number;
+  event_type: string;
+  luggage_id?: string | null;
+  position?: string | null;
+  direction?: string | null;
+  message: string;
+  audio_url?: string | null;
+  trigger_reason?: string;
 }
 
 export interface IdentificationResult {
@@ -112,6 +128,7 @@ export interface TrackItem {
   registered_luggage_id: string | null;
   identification_status: string;
   similarity: number;
+  is_registered_luggage?: boolean;
   is_target_luggage: boolean;
   class_label: string;
   confidence: number;

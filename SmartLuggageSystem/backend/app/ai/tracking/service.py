@@ -149,7 +149,12 @@ class TrackingSessionState:
         self.seen_before: set[int] = set()
         self.lost_tracks: set[int] = set()
 
-    def process_frame(self, frame_bgr: np.ndarray, timestamp_sec: float | None = None) -> dict[str, Any]:
+    def process_frame(
+        self,
+        frame_bgr: np.ndarray,
+        timestamp_sec: float | None = None,
+        include_annotated: bool = True,
+    ) -> dict[str, Any]:
         if not self.detection_service.loaded or self.detection_service.model is None:
             raise RuntimeError(self.detection_service.load_error or "YOLO model unavailable.")
 
@@ -228,6 +233,7 @@ class TrackingSessionState:
                         "registered_luggage_id": reg_id,
                         "identification_status": reid_res["identification_status"],
                         "similarity": reid_res["similarity"],
+                        "is_registered_luggage": reid_res["identification_status"] == "IDENTIFIED",
                         "is_target_luggage": is_target,
                         "class_label": self.detection_service.target_class_ids[cls_id],
                         "confidence": round(float(conf), 4),
@@ -246,9 +252,10 @@ class TrackingSessionState:
                 lifecycle_events.append({"track_label": f"TRACK_{tid:03d}", "event": "LOST"})
 
         annotated_b64 = None
-        ok, buf = cv2.imencode(".jpg", annotated)
-        if ok:
-            annotated_b64 = "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode("ascii")
+        if include_annotated:
+            ok, buf = cv2.imencode(".jpg", annotated)
+            if ok:
+                annotated_b64 = "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode("ascii")
 
         ts = timestamp_sec if timestamp_sec is not None else round(self.frame_index * 0.1, 3)
         out = {
@@ -283,6 +290,12 @@ class TrackingService:
         unknown_threshold: float = 0.45,
         uncertainty_margin: float = 0.03,
     ) -> TrackingSessionState:
+        # Reset YOLO predictor trackers so each new video/session begins with clean ByteTrack state
+        model = self.detection_service.model
+        if model is not None and getattr(model, "predictor", None) is not None:
+            if hasattr(model.predictor, "trackers"):
+                model.predictor.trackers = []
+
         sid = f"trk_{uuid.uuid4().hex[:12]}"
         state = TrackingSessionState(
             session_id=sid,
@@ -309,8 +322,8 @@ class TrackingService:
         confidence_threshold: float = 0.25,
         unknown_threshold: float = 0.45,
         uncertainty_margin: float = 0.03,
-        max_frames: int = 40,
-        sample_stride: int = 3,
+        max_frames: int = 80,
+        sample_stride: int | None = None,
     ) -> dict[str, Any]:
         session = self.start_session(
             gallery_records=gallery_records,
@@ -325,6 +338,13 @@ class TrackingService:
             raise ValueError("Unable to open uploaded video file for tracking.")
 
         fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
+        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+        effective_stride = sample_stride
+        if effective_stride is None or effective_stride <= 0:
+            effective_stride = max(1, total_frames // max(max_frames, 1)) if total_frames > 0 else 3
+
         frames_out = []
         raw_idx = 0
         processed = 0
@@ -333,19 +353,31 @@ class TrackingService:
                 ret, frame = cap.read()
                 if not ret:
                     break
-                if raw_idx % max(sample_stride, 1) == 0:
-                    frame_res = session.process_frame(frame, timestamp_sec=round(raw_idx / max(fps, 1.0), 3))
-                    if processed >= 8:
-                        frame_res["annotated_image_base64"] = None
+                if width == 0 or height == 0:
+                    height, width = frame.shape[:2]
+                if raw_idx % effective_stride == 0:
+                    frame_res = session.process_frame(
+                        frame,
+                        timestamp_sec=round(raw_idx / max(fps, 1.0), 3),
+                        include_annotated=False,
+                    )
                     frames_out.append(frame_res)
                     processed += 1
                 raw_idx += 1
         finally:
             cap.release()
 
+        duration_sec = round(total_frames / max(fps, 1.0), 2) if total_frames > 0 else (
+            frames_out[-1]["timestamp_sec"] if frames_out else 0.0
+        )
         return {
             "session_id": session.session_id,
             "fps": round(fps, 2),
+            "frame_width": width,
+            "frame_height": height,
+            "total_frames": total_frames,
+            "duration_sec": duration_sec,
+            "sample_stride": effective_stride,
             "frames_processed": processed,
             "unique_track_count": len(session.seen_before),
             "frames": frames_out,

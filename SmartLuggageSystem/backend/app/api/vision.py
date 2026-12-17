@@ -8,6 +8,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 
+from app.ai.audio.service import AudioAnnouncementController
 from app.api.deps import require_db
 from app.schemas.luggage import (
     DetectionStartRequest,
@@ -73,6 +74,115 @@ def stop_detection_session(
     return {"session_id": payload.session_id, "status": "stopped", "stopped_at": now}
 
 
+def _build_video_guidance_timeline(
+    container: AppContainer,
+    frames: list[dict],
+    mode: str = "detection",
+    target_luggage_id: str | None = None,
+) -> list[dict]:
+    """Builds timestamped accessible spoken guidance cues for video playback."""
+    cfg = container.get_runtime_settings()
+    audio_cfg = cfg.get("audio", {})
+    audio_enabled = bool(audio_cfg.get("enabled", True))
+    tts_engine = str(audio_cfg.get("tts_engine", "auto"))
+
+    ctrl = AudioAnnouncementController(cooldown_seconds=2.5)
+    timeline: list[dict] = []
+    now_iso = datetime.now(timezone.utc).isoformat()
+    luggage_names: dict[str, str] = {}
+    for doc in container.db_manager.collection("luggage").find({}, {"_id": 0, "luggage_id": 1, "name": 1, "attributes": 1}):
+        color = (doc.get("attributes") or {}).get("color")
+        label = doc["luggage_id"]
+        if color and color.lower() not in ("not specified", "unknown"):
+            label = f"{doc['luggage_id']}, {color.lower()}"
+        luggage_names[doc["luggage_id"]] = label
+
+    for fr in frames:
+        ts = float(fr.get("timestamp_sec", 0.0))
+        items = fr.get("tracks") if mode == "tracking" else fr.get("detections", [])
+        if not items:
+            for lc in fr.get("lifecycle_events", []):
+                if lc.get("event") == "LOST":
+                    msg, prio = container.audio_service.build_message("lost")
+                    sk = ("lost", lc.get("track_label"))
+                    ok, reason = ctrl.should_announce(msg, sk, prio, now_ts=ts)
+                    if ok:
+                        ctrl.record(msg, sk, now_ts=ts)
+                        tts = container.audio_service.synthesize_audio(msg, engine=tts_engine) if audio_enabled else {}
+                        timeline.append({
+                            "timestamp_sec": ts,
+                            "frame_index": fr.get("frame_index", 0),
+                            "event_type": "lost",
+                            "luggage_id": None,
+                            "position": None,
+                            "direction": None,
+                            "message": msg,
+                            "audio_url": tts.get("audio_url"),
+                            "trigger_reason": reason,
+                        })
+            continue
+
+        # Prioritize registered/target luggage in frame
+        chosen = None
+        if target_luggage_id:
+            chosen = next((i for i in items if i.get("registered_luggage_id") == target_luggage_id or i.get("predicted_luggage_id") == target_luggage_id), None)
+        if chosen is None:
+            chosen = next((i for i in items if i.get("identification_status") == "IDENTIFIED"), None) or items[0]
+
+        id_status = chosen.get("identification_status", "UNKNOWN")
+        reg_id = chosen.get("registered_luggage_id") or chosen.get("predicted_luggage_id")
+        pos = chosen.get("position", "CENTER")
+        direction = chosen.get("direction")
+
+        if id_status == "IDENTIFIED" and reg_id and reg_id not in ("UNKNOWN", "UNCERTAIN"):
+            bag_desc = luggage_names.get(reg_id, reg_id)
+            pos_phrase = {"LEFT": "on the left", "CENTER": "in the center", "RIGHT": "on the right"}.get(pos, "ahead")
+            dir_phrase = ""
+            if direction and direction != "STABLE":
+                dir_phrase = f", {direction.lower().replace('_', ' ')}"
+            msg = f"Registered suitcase {bag_desc} detected {pos_phrase}{dir_phrase}."
+            ev_type = pos.lower()
+            prio = "high"
+            sk = ("identified", reg_id, pos, direction)
+        elif id_status == "UNCERTAIN":
+            msg, prio = container.audio_service.build_message("uncertain", position=pos)
+            ev_type = "uncertain"
+            sk = ("uncertain", pos)
+        else:
+            msg, prio = container.audio_service.build_message("unknown", position=pos)
+            ev_type = "unknown"
+            sk = ("unknown", pos)
+
+        ok, reason = ctrl.should_announce(msg, sk, prio, now_ts=ts)
+        if ok and len(timeline) < 8:
+            ctrl.record(msg, sk, now_ts=ts)
+            tts = container.audio_service.synthesize_audio(msg, engine=tts_engine) if audio_enabled else {}
+            ev = {
+                "timestamp_sec": ts,
+                "frame_index": fr.get("frame_index", 0),
+                "event_type": ev_type,
+                "luggage_id": reg_id if id_status == "IDENTIFIED" else None,
+                "position": pos,
+                "direction": direction,
+                "message": msg,
+                "audio_url": tts.get("audio_url"),
+                "trigger_reason": reason,
+            }
+            timeline.append(ev)
+            container.db_manager.collection("audio_events").insert_one(
+                {
+                    "audio_event_id": f"aud_{uuid.uuid4().hex[:12]}",
+                    **ev,
+                    "priority": prio,
+                    "announced": bool(tts.get("generated")),
+                    "engine_used": tts.get("engine_used", "disabled"),
+                    "format": tts.get("format"),
+                    "created_at": now_iso,
+                }
+            )
+    return timeline
+
+
 @router.post("/detection/image")
 async def detect_image(
     file: UploadFile = File(...),
@@ -96,6 +206,28 @@ async def detect_image(
         res = container.detection_service.detect_image_bytes(raw_bytes, confidence_threshold=conf)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+    # Also identify each detected suitcase crop against registered luggage
+    gallery = container.get_gallery_records()
+    id_cfg = runtime_cfg.get("identification", {})
+    if container.feature_service.model_loaded and gallery:
+        for det in res["detections"]:
+            crop_name = det.get("crop_filename")
+            if crop_name:
+                crop_path = safe_resolve_within(container.settings.resolved_storage_dir, "crops", crop_name)
+                if crop_path.exists():
+                    emb = container.feature_service.extract_visual_embedding_from_path(crop_path)
+                    id_res = container.identification_service.identify(
+                        query_embedding=emb,
+                        gallery_records=gallery,
+                        use_multimodal=False,
+                        unknown_threshold=float(id_cfg.get("unknown_threshold", 0.45)),
+                        uncertainty_margin=float(id_cfg.get("uncertainty_margin", 0.03)),
+                    )
+                    det["predicted_luggage_id"] = id_res["predicted_luggage_id"]
+                    det["identification_status"] = id_res["status"]
+                    det["similarity"] = id_res["final_similarity"]
+                    det["is_registered"] = id_res["status"] == "IDENTIFIED"
 
     now = datetime.now(timezone.utc).isoformat()
     sid = session_id or f"det_{uuid.uuid4().hex[:12]}"
@@ -135,8 +267,8 @@ async def detect_image(
 async def detect_video(
     file: UploadFile = File(...),
     confidence_threshold: Optional[float] = Form(default=None),
-    max_frames: int = Form(default=30),
-    sample_stride: int = Form(default=5),
+    max_frames: int = Form(default=60),
+    sample_stride: Optional[int] = Form(default=None),
     container: AppContainer = Depends(require_db),
 ):
     if not container.detection_service.loaded:
@@ -157,15 +289,33 @@ async def detect_video(
     conf = confidence_threshold if confidence_threshold is not None else float(
         runtime_cfg["detection"].get("confidence_threshold", 0.25)
     )
+    id_cfg = runtime_cfg.get("identification", {})
+    gallery = container.get_gallery_records()
+
     try:
         res = container.detection_service.detect_video_file(
             vpath,
             confidence_threshold=conf,
             max_frames=min(max(max_frames, 1), 120),
-            sample_stride=max(sample_stride, 1),
+            sample_stride=sample_stride if (sample_stride and sample_stride > 0) else None,
+            feature_service=container.feature_service,
+            identification_service=container.identification_service,
+            gallery_records=gallery,
+            unknown_threshold=float(id_cfg.get("unknown_threshold", 0.45)),
+            uncertainty_margin=float(id_cfg.get("uncertainty_margin", 0.03)),
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+    guidance_timeline = _build_video_guidance_timeline(container, res["frames"], mode="detection")
+    registered_matches = sorted(
+        {
+            d["predicted_luggage_id"]
+            for fr in res["frames"]
+            for d in fr["detections"]
+            if d.get("identification_status") == "IDENTIFIED" and d.get("predicted_luggage_id")
+        }
+    )
 
     now = datetime.now(timezone.utc).isoformat()
     sid = f"det_{uuid.uuid4().hex[:12]}"
@@ -179,6 +329,7 @@ async def detect_video(
             "started_at": now,
             "stopped_at": now,
             "total_detections": res["total_detections"],
+            "registered_matches": registered_matches,
         }
     )
     for fr in res["frames"]:
@@ -194,7 +345,12 @@ async def detect_video(
                     "created_at": now,
                 }
             )
-    return {"session_id": sid, **res}
+    return {
+        "session_id": sid,
+        **res,
+        "registered_matches": registered_matches,
+        "guidance_timeline": guidance_timeline,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -427,8 +583,8 @@ async def track_video(
     file: UploadFile = File(...),
     target_luggage_id: Optional[str] = Form(default=None),
     confidence_threshold: Optional[float] = Form(default=None),
-    max_frames: int = Form(default=40),
-    sample_stride: int = Form(default=3),
+    max_frames: int = Form(default=80),
+    sample_stride: Optional[int] = Form(default=None),
     container: AppContainer = Depends(require_db),
 ):
     if not container.detection_service.loaded:
@@ -458,7 +614,19 @@ async def track_video(
         unknown_threshold=float(id_cfg.get("unknown_threshold", 0.45)),
         uncertainty_margin=float(id_cfg.get("uncertainty_margin", 0.03)),
         max_frames=min(max(max_frames, 1), 120),
-        sample_stride=max(sample_stride, 1),
+        sample_stride=sample_stride if (sample_stride and sample_stride > 0) else None,
+    )
+
+    guidance_timeline = _build_video_guidance_timeline(
+        container, res["frames"], mode="tracking", target_luggage_id=target_luggage_id
+    )
+    registered_matches = sorted(
+        {
+            t["registered_luggage_id"]
+            for fr in res["frames"]
+            for t in fr["tracks"]
+            if t.get("identification_status") == "IDENTIFIED" and t.get("registered_luggage_id")
+        }
     )
 
     now = datetime.now(timezone.utc).isoformat()
@@ -472,6 +640,7 @@ async def track_video(
             "stopped_at": now,
             "frames_processed": res["frames_processed"],
             "unique_track_count": res["unique_track_count"],
+            "registered_matches": registered_matches,
         }
     )
 
@@ -489,7 +658,11 @@ async def track_video(
                 }
             )
 
-    return res
+    return {
+        **res,
+        "registered_matches": registered_matches,
+        "guidance_timeline": guidance_timeline,
+    }
 
 
 @router.get("/tracking/history")

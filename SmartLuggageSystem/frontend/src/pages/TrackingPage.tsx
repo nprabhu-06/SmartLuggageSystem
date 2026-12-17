@@ -1,17 +1,26 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Film, Play, Radio, Square } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { CheckCircle2, Film, Play, Radio, Square } from 'lucide-react';
 import { apiClient, extractApiError, resolveWsUrl } from '../services/api';
-import { LuggageItem, TrackItem } from '../types/api';
+import { GuidanceCue, LuggageItem, TrackItem } from '../types/api';
 import { StatusBadge } from '../components/StatusBadge';
+import { AnalyzedVideoFrame, VideoOverlayPlayer } from '../components/VideoOverlayPlayer';
 import { useAccessibility } from '../context/AccessibilityContext';
 
 export const TrackingPage: React.FC = () => {
   const { announce } = useAccessibility();
   const [luggageList, setLuggageList] = useState<LuggageItem[]>([]);
-  const [targetBagId, setTargetBagId] = useState<string>('suitcase_001');
+  const [targetBagId, setTargetBagId] = useState<string>('');
   const [annotatedImg, setAnnotatedImg] = useState<string | null>(null);
   const [tracks, setTracks] = useState<TrackItem[]>([]);
   const [historyEvents, setHistoryEvents] = useState<Array<Record<string, unknown>>>([]);
+
+  // Video playback state
+  const [videoUrl, setVideoUrl] = useState<string | null>(null);
+  const [videoDims, setVideoDims] = useState<{ width: number; height: number }>({ width: 1280, height: 720 });
+  const [videoFrames, setVideoFrames] = useState<AnalyzedVideoFrame[]>([]);
+  const [guidanceTimeline, setGuidanceTimeline] = useState<GuidanceCue[]>([]);
+  const [registeredMatches, setRegisteredMatches] = useState<string[]>([]);
+
   const [trackingActive, setTrackingActive] = useState(false);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [lastTimestamp, setLastTimestamp] = useState<string | null>(null);
@@ -37,9 +46,6 @@ export const TrackingPage: React.FC = () => {
     apiClient.get('/api/luggage').then((res) => {
       const items: LuggageItem[] = res.data.items || [];
       setLuggageList(items);
-      if (items.length && !items.some((i) => i.luggage_id === targetBagId)) {
-        setTargetBagId(items[0].luggage_id);
-      }
     }).catch(() => {});
     fetchHistory();
     return () => {
@@ -47,28 +53,55 @@ export const TrackingPage: React.FC = () => {
     };
   }, []);
 
+  useEffect(() => {
+    return () => {
+      if (videoUrl) URL.revokeObjectURL(videoUrl);
+    };
+  }, [videoUrl]);
+
+  const handleActiveVideoFrame = useCallback((fr: AnalyzedVideoFrame | null) => {
+    if (fr) {
+      setTracks(fr.tracks || []);
+    } else {
+      setTracks([]);
+    }
+  }, []);
+
   const handleTrackVideo = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setLoading(true);
     setError(null);
+    setAnnotatedImg(null);
+    if (videoUrl) URL.revokeObjectURL(videoUrl);
+    const localVideoUrl = URL.createObjectURL(file);
     try {
       const fd = new FormData();
       fd.append('file', file);
       if (targetBagId) fd.append('target_luggage_id', targetBagId);
-      fd.append('max_frames', '35');
-      fd.append('sample_stride', '3');
+      fd.append('max_frames', '80');
       const res = await apiClient.post('/api/tracking/video', fd);
-      const frames = res.data.frames || [];
-      const lastWithTracks = [...frames].reverse().find((f: { tracks: TrackItem[] }) => f.tracks.length > 0) || frames[0];
-      if (lastWithTracks) {
-        if (lastWithTracks.annotated_image_base64) setAnnotatedImg(lastWithTracks.annotated_image_base64);
-        setTracks(lastWithTracks.tracks || []);
-      }
+      const frames: AnalyzedVideoFrame[] = res.data.frames || [];
+      setVideoUrl(localVideoUrl);
+      setVideoDims({
+        width: res.data.frame_width || 1280,
+        height: res.data.frame_height || 720,
+      });
+      setVideoFrames(frames);
+      setGuidanceTimeline(res.data.guidance_timeline || []);
+      const matches: string[] = res.data.registered_matches || [];
+      setRegisteredMatches(matches);
+      const firstWithTracks = frames.find((f) => (f.tracks || []).length > 0) || frames[0];
+      setTracks(firstWithTracks ? firstWithTracks.tracks || [] : []);
       setLastTimestamp(new Date().toISOString());
       await fetchHistory();
-      announce(`Video tracking complete. ${res.data.unique_track_count} unique tracks observed across ${res.data.frames_processed} frames.`);
+      if (matches.length > 0) {
+        announce(`Registered suitcase ${matches.join(', ')} tracked across video. Playing with audio guidance.`);
+      } else {
+        announce(`Video tracking complete. ${res.data.unique_track_count} unique tracks observed.`);
+      }
     } catch (err) {
+      URL.revokeObjectURL(localVideoUrl);
       setError(extractApiError(err, 'Video tracking failed.'));
     } finally {
       setLoading(false);
@@ -78,6 +111,11 @@ export const TrackingPage: React.FC = () => {
 
   const startLiveTracking = async () => {
     setError(null);
+    if (videoUrl) {
+      URL.revokeObjectURL(videoUrl);
+      setVideoUrl(null);
+    }
+    setVideoFrames([]);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ video: true });
       streamRef.current = stream;
@@ -92,7 +130,7 @@ export const TrackingPage: React.FC = () => {
       wsRef.current = ws;
       ws.onopen = () => {
         setTrackingActive(true);
-        announce(`Live luggage tracking started for ${targetBagId || 'all luggage'}.`);
+        announce(`Live luggage tracking started for ${targetBagId || 'all registered luggage'}.`);
         timerRef.current = window.setInterval(() => {
           if (!videoRef.current || !canvasRef.current || ws.readyState !== WebSocket.OPEN) return;
           const v = videoRef.current;
@@ -159,10 +197,10 @@ export const TrackingPage: React.FC = () => {
         <div>
           <h1 className="text-2xl sm:text-3xl font-bold text-[#0B192C]">Multi-Object Tracking (ByteTrack)</h1>
           <p className="text-sm text-slate-600 hc-muted">
-            Tracks temporary <strong>TRACK_XXX</strong> IDs across frames and associates registered luggage identities only when temporal Re-ID evidence meets threshold.
+            Tracks temporary <strong>TRACK_XXX</strong> IDs across video playback and associates registered luggage identities with live spoken guidance.
           </p>
         </div>
-        <StatusBadge status={trackingActive ? 'OPERATIONAL' : 'IDLE'} />
+        <StatusBadge status={trackingActive ? 'OPERATIONAL' : videoUrl ? 'COMPLETED' : 'IDLE'} />
       </div>
 
       <section className="hc-surface bg-white border border-slate-200 rounded-xl p-5 flex flex-wrap items-center gap-4">
@@ -174,7 +212,7 @@ export const TrackingPage: React.FC = () => {
             onChange={(e) => setTargetBagId(e.target.value)}
             className="rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
           >
-            <option value="">Track All Suitcases</option>
+            <option value="">Identify Any Registered Luggage</option>
             {luggageList.map((b) => (
               <option key={b.luggage_id} value={b.luggage_id}>
                 {b.luggage_id} — {b.name}
@@ -185,7 +223,7 @@ export const TrackingPage: React.FC = () => {
 
         <label className="inline-flex items-center gap-2 rounded-lg bg-blue-800 hover:bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white cursor-pointer min-h-11">
           <Film className="h-4 w-4" aria-hidden="true" />
-          <span>{loading ? 'Processing Video...' : 'Track Uploaded Video'}</span>
+          <span>{loading ? 'Tracking Video...' : 'Track Uploaded Video'}</span>
           <input type="file" accept="video/*" onChange={handleTrackVideo} disabled={loading} className="sr-only" />
         </label>
 
@@ -216,14 +254,40 @@ export const TrackingPage: React.FC = () => {
         )}
       </section>
 
+      {registeredMatches.length > 0 && (
+        <div role="status" className="rounded-xl border-2 border-emerald-700 bg-emerald-50 p-4 flex items-center gap-3 text-emerald-950">
+          <CheckCircle2 className="h-6 w-6 text-emerald-700 shrink-0" aria-hidden="true" />
+          <div>
+            <p className="font-bold text-base">
+              Registered Suitcase Verified During Tracking: {registeredMatches.join(', ')}
+            </p>
+            <p className="text-sm">
+              Press play (or click any cue) to watch the tracked bounding box and hear directional guidance.
+            </p>
+          </div>
+        </div>
+      )}
+
       {error && <div role="alert" className="rounded-lg border border-red-400 bg-red-50 p-4 text-sm text-red-900">{error}</div>}
       <video ref={videoRef} className="hidden" muted playsInline />
       <canvas ref={canvasRef} className="hidden" />
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <div className="lg:col-span-7 hc-surface bg-white border border-slate-200 rounded-xl p-4">
-          <h2 className="text-base font-bold mb-3">Annotated Tracking Stream</h2>
-          {annotatedImg ? (
+          <h2 className="text-base font-bold mb-3">
+            {videoUrl ? 'Live Highlighted Tracking Playback' : 'Annotated Tracking Stream'}
+          </h2>
+          {videoUrl ? (
+            <VideoOverlayPlayer
+              videoUrl={videoUrl}
+              frameWidth={videoDims.width}
+              frameHeight={videoDims.height}
+              frames={videoFrames}
+              guidanceTimeline={guidanceTimeline}
+              mode="tracking"
+              onActiveFrameChange={handleActiveVideoFrame}
+            />
+          ) : annotatedImg ? (
             <img src={annotatedImg} alt="Annotated luggage tracks" className="w-full rounded-lg border bg-slate-900 max-h-[420px] object-contain" />
           ) : (
             <div className="h-72 flex flex-col items-center justify-center rounded-lg border-2 border-dashed border-slate-300 text-slate-500 text-sm">
@@ -262,7 +326,7 @@ export const TrackingPage: React.FC = () => {
       <section className="hc-surface bg-white border border-slate-200 rounded-xl p-5 space-y-3">
         <h2 className="text-base font-bold">Recent Tracking Events Log</h2>
         {historyEvents.length > 0 ? (
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto max-h-64 overflow-y-auto">
             <table className="w-full text-xs text-left">
               <thead>
                 <tr className="border-b border-slate-200 text-slate-600">
@@ -275,7 +339,7 @@ export const TrackingPage: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {historyEvents.slice(0, 20).map((ev, idx) => (
+                {historyEvents.slice(0, 25).map((ev, idx) => (
                   <tr key={idx}>
                     <td className="py-2 pr-3 font-mono font-semibold">{String(ev.track_label)}</td>
                     <td className="py-2 pr-3">{ev.registered_luggage_id ? String(ev.registered_luggage_id) : '—'}</td>

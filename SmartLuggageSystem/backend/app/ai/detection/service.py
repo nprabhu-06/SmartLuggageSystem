@@ -155,7 +155,16 @@ class DetectionService:
         return self.detect_frame_bgr(bgr, confidence_threshold=confidence_threshold)
 
     def detect_video_file(
-        self, video_path: Path, confidence_threshold: float = 0.25, max_frames: int = 30, sample_stride: int = 5
+        self,
+        video_path: Path,
+        confidence_threshold: float = 0.25,
+        max_frames: int = 60,
+        sample_stride: int | None = None,
+        feature_service: Any = None,
+        identification_service: Any = None,
+        gallery_records: list[dict[str, Any]] | None = None,
+        unknown_threshold: float = 0.45,
+        uncertainty_margin: float = 0.03,
     ) -> dict[str, Any]:
         if not self.loaded or self.model is None:
             raise RuntimeError(self.load_error or "Object detection model is unavailable.")
@@ -164,6 +173,14 @@ class DetectionService:
             raise ValueError("Unable to open uploaded video file.")
 
         fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
+        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+
+        effective_stride = sample_stride
+        if effective_stride is None or effective_stride <= 0:
+            effective_stride = max(1, total_frames // max(max_frames, 1)) if total_frames > 0 else 4
+
         frames_analyzed = []
         frame_idx = 0
         processed = 0
@@ -174,13 +191,44 @@ class DetectionService:
                 ret, frame = cap.read()
                 if not ret:
                     break
-                if frame_idx % max(sample_stride, 1) == 0:
+                if width == 0 or height == 0:
+                    height, width = frame.shape[:2]
+                if frame_idx % effective_stride == 0:
                     res = self.detect_frame_bgr(
                         frame,
                         confidence_threshold=confidence_threshold,
                         save_crops=True,
-                        annotate=(processed < 6),
+                        annotate=False,
                     )
+                    # Identify each detected crop against registered luggage when gallery is available
+                    if (
+                        feature_service is not None
+                        and identification_service is not None
+                        and feature_service.model_loaded
+                        and gallery_records
+                    ):
+                        for det in res["detections"]:
+                            x1, y1, x2, y2 = det["bbox"]
+                            crop = frame[y1:y2, x1:x2]
+                            if crop.size > 0:
+                                emb = feature_service.extract_visual_embedding_from_bgr(crop)
+                                id_res = identification_service.identify(
+                                    query_embedding=emb,
+                                    gallery_records=gallery_records,
+                                    use_multimodal=False,
+                                    unknown_threshold=unknown_threshold,
+                                    uncertainty_margin=uncertainty_margin,
+                                )
+                                det["predicted_luggage_id"] = id_res["predicted_luggage_id"]
+                                det["identification_status"] = id_res["status"]
+                                det["similarity"] = id_res["final_similarity"]
+                                det["is_registered"] = id_res["status"] == "IDENTIFIED"
+                            else:
+                                det["predicted_luggage_id"] = "UNKNOWN"
+                                det["identification_status"] = "UNKNOWN"
+                                det["similarity"] = 0.0
+                                det["is_registered"] = False
+
                     total_detections += res["count"]
                     frames_analyzed.append(
                         {
@@ -188,7 +236,6 @@ class DetectionService:
                             "timestamp_sec": round(frame_idx / max(fps, 1.0), 3),
                             "count": res["count"],
                             "detections": res["detections"],
-                            "annotated_image_base64": res["annotated_image_base64"],
                         }
                     )
                     processed += 1
@@ -196,8 +243,16 @@ class DetectionService:
         finally:
             cap.release()
 
+        duration_sec = round(total_frames / max(fps, 1.0), 2) if total_frames > 0 else (
+            frames_analyzed[-1]["timestamp_sec"] if frames_analyzed else 0.0
+        )
         return {
             "fps": round(fps, 2),
+            "frame_width": width,
+            "frame_height": height,
+            "total_frames": total_frames,
+            "duration_sec": duration_sec,
+            "sample_stride": effective_stride,
             "frames_processed": processed,
             "total_detections": total_detections,
             "frames": frames_analyzed,
